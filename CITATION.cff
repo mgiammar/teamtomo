@@ -9,11 +9,14 @@ authors:
 - given-names: EuanPyle
 - given-names: HanyiZhang
 - given-names: MrCurtis
+- given-names: aaronkanzer
+  affiliation: Scigantic
 - given-names: alexjnoble
 - given-names: amineuron
   orcid: https://orcid.org/0000-0001-9480-5915
 - given-names: aysecanuenal
 - given-names: cormsby626
+- given-names: cuteNBD
 - given-names: rezaparaancryoem
 - given-names: rsanchezgarc
 - given-names: sumslogs
@@ -32,6 +35,9 @@ authors:
   affiliation: Monash University
 - given-names: Alister
   family-names: Burt
+- given-names: Jackson
+  family-names: Carrion
+  orcid: https://orcid.org/0009-0008-2384-9492
 - given-names: Marten
   family-names: Chaillet
   affiliation: Hubrecht Institute
@@ -131,4 +137,7 @@ authors:
 - given-names: Kevin
   family-names: Yamauchi
   affiliation: Iber Lab - ETH Zürich
+- given-names: Joel
+  family-names: Yeo
+  affiliation: NUS Centre for Bioimaging Sciences (CBIS)
 keywords: []
