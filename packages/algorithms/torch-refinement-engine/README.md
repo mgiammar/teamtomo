@@ -18,6 +18,20 @@ its natural seams:
   power updates.
 
 Everything is validated against simulated ground-truth data
-(`torch_refinement_engine.simulate`).
+(`torch_refinement_engine.simulate`, compared with
+`torch_refinement_engine.metrics`).
+
+## 2D classification
+
+```python
+from torch_refinement_engine.classify2d import classify_2d
+from torch_refinement_engine.simulate import GaussianBlobs, simulate_particles
+
+objects = [GaussianBlobs.random(12, 2, radius=13, seed=s) for s in range(3)]
+particles, truth = simulate_particles(objects, 1500, box=48, snr=0.05)
+result = classify_2d(particles, n_classes=5)
+result.model.references  # (1, 5, 48, 48) class averages
+result.particles.classes  # most probable class of every particle
+```
 
 This package is in early development; its API will change.
