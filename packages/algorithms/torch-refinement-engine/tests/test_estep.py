@@ -52,7 +52,7 @@ def test_score_matches_the_direct_residual(device):
     ll = gaussian_score(batch, batch.take(full_slices), shifts)
     ll = ll + data_log_likelihood_constant(batch)[:, None, None, None]
 
-    # direct: over the kept pixels, with the Hermitian multiplicity
+    # direct: over the kept pixels but DC, with the Hermitian multiplicity
     x, c = batch.images, batch.ctfs
     p = batch.take(full_slices)  # (K, R, F)
     total = state.offsets[:, None] + shifts[None]  # (n, T, 2)
@@ -60,7 +60,7 @@ def test_score_matches_the_direct_residual(device):
     model = c[:, None, None, None] * ramp[:, :, None, None] * p[None, None]
     resid = (x[:, None, None, None] - model).abs() ** 2
     expected = -0.5 * (
-        batch.multiplicity * resid * batch.inv_noise[:, None, None, None]
+        batch.score_multiplicity * resid * batch.inv_noise[:, None, None, None]
     ).sum(-1)
     torch.testing.assert_close(ll, expected, rtol=1e-4, atol=1e-2)
 

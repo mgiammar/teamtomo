@@ -172,3 +172,71 @@ class PoseGrid:
             so3_rotations(angular_step, device=device),
             translation_grid(max_shift, shift_step, device=device),
         )
+
+
+@dataclass
+class AdaptiveGrid:
+    """A coarse grid and its twice-finer children, for adaptive searches.
+
+    RELION's adaptive oversampling (``--oversampling 1``): every particle
+    is scored on the coarse grid at a coarse resolution, and only the
+    children of its significant coarse poses on the fine grid at full
+    resolution. Each coarse rotation has two fine children half a step
+    apart, each coarse shift the four fine shifts of a 2x2 block.
+
+    Attributes
+    ----------
+    coarse : PoseGrid
+        The coarse rotations and shifts, at the centres of their children.
+    fine : PoseGrid
+        The fine rotations and shifts.
+    rotation_parent : torch.Tensor
+        ``(R_fine,)`` coarse rotation of each fine rotation.
+    shift_parent : torch.Tensor
+        ``(T_fine,)`` coarse shift of each fine shift.
+    """
+
+    coarse: PoseGrid
+    fine: PoseGrid
+    rotation_parent: torch.Tensor
+    shift_parent: torch.Tensor
+
+    @property
+    def rotation_children(self) -> torch.Tensor:
+        """``(R_coarse, 2)`` fine children of each coarse rotation."""
+        n = self.coarse.n_rotations
+        return torch.arange(2 * n, device=self.rotation_parent.device).reshape(n, 2)
+
+    @classmethod
+    def inplane(
+        cls,
+        angular_step: float,
+        max_shift: float,
+        shift_step: float,
+        device: torch.device | str | None = None,
+    ) -> AdaptiveGrid:
+        """Fine in-plane poses at half the given steps, with coarse parents.
+
+        Rotations every ``angular_step / 2`` degrees and shifts every
+        ``shift_step / 2`` pixels within ``max_shift``.
+        """
+        n_coarse = max(1, round(360.0 / angular_step))
+        step = 360.0 / n_coarse
+        fine_angles = torch.arange(2 * n_coarse, dtype=torch.float32) * (step / 2)
+        coarse_angles = torch.arange(n_coarse, dtype=torch.float32) * step + step / 4
+        h = shift_step / 2
+        fine_shifts = translation_grid(max_shift, h)
+        lattice = torch.round(fine_shifts / h).long()  # integer fine coordinates
+        block = torch.div(lattice, 2, rounding_mode="floor")  # 2x2 blocks
+        blocks, shift_parent = torch.unique(block, dim=0, return_inverse=True)
+        coarse_shifts = (2 * blocks.float() + 0.5) * h
+        return cls(
+            coarse=PoseGrid(
+                rotation_matrices_2d(coarse_angles).to(device), coarse_shifts.to(device)
+            ),
+            fine=PoseGrid(
+                rotation_matrices_2d(fine_angles).to(device), fine_shifts.to(device)
+            ),
+            rotation_parent=torch.arange(2 * n_coarse, device=device) // 2,
+            shift_parent=shift_parent.to(device),
+        )

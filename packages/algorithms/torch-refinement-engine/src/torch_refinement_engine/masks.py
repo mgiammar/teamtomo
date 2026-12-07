@@ -1,28 +1,29 @@
-"""Soft real-space masks for references."""
+"""Soft real-space masks for particles and references."""
 
 from __future__ import annotations
 
+import math
+
 import torch
-from torch_grid_utils import circle, sphere
 
 
 def soft_mask(
     box: int,
     ndim: int,
     radius: float,
-    edge: float = 3.0,
+    edge: float = 5.0,
     device: torch.device | str | None = None,
 ) -> torch.Tensor:
-    """A centred disc (2D) or ball (3D) of ``radius`` pixels with a soft edge.
+    """A centred disc (2D) or ball (3D) with a raised-cosine edge outside it.
 
-    A raised-cosine edge about ``edge`` pixels wide, centred on ``radius``,
-    on a ``(box,) * ndim`` grid centred on pixel ``box // 2``
-    (:func:`torch_grid_utils.circle` / :func:`torch_grid_utils.sphere`).
+    One within ``radius`` pixels of pixel ``box // 2``, falling as a raised
+    cosine to zero at ``radius + edge``: RELION's ``softMaskOutsideMap``
+    (``--particle_diameter`` gives the radius, ``--maskedge`` the edge).
     """
-    shape_fn = circle if ndim == 2 else sphere
-    return shape_fn(
-        radius=radius,
-        image_shape=(box,) * ndim,  # type: ignore[arg-type]
-        smoothing_radius=edge,
-        device=torch.device(device) if device is not None else None,
-    ).clamp(min=0.0)
+    axis = torch.arange(box, dtype=torch.float32, device=device) - box // 2
+    grids = torch.meshgrid(*([axis] * ndim), indexing="ij")
+    r = torch.sqrt(sum(g**2 for g in grids))
+    if edge <= 0:
+        return (r <= radius).float()
+    t = ((r - radius) / edge).clamp(0.0, 1.0)
+    return 0.5 * (1.0 + torch.cos(math.pi * t))

@@ -23,7 +23,10 @@ def test_soft_mask():
     mask = soft_mask(32, 2, radius=10.0, edge=4.0)
     assert mask[16, 16] == 1.0
     assert mask[0, 0] == 0.0
-    assert 0.0 < mask[16, 16 + 10] < 1.0
+    # RELION's convention: the soft edge lies outside the radius
+    assert mask[16, 16 + 10] == 1.0
+    assert mask[16, 16 + 12] == pytest.approx(0.5)
+    assert mask[16, 16 + 14] == 0.0
     assert soft_mask(16, 3, radius=5.0).shape == (16, 16, 16)
 
 
@@ -134,3 +137,20 @@ def test_classify_2d_low_snr(n_true, n_classes, snr, n):
         owners = set(counts.argmax(1)[big].tolist())
         assert len(owners) == n_true, (seed, counts)
         assert purity > (0.97 if snr >= 0.05 else 0.9), (seed, counts)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_classify_2d_from_host_memory():
+    """A stack in host memory, computed on the GPU, gives the same result."""
+    objects = _blob_classes(2, radius=8, sigma_range=(1.2, 2.0))
+    particles, _ = simulate_particles(
+        objects, 200, 32, snr=0.2, max_shift=2.0, seed=1, device="cpu"
+    )
+    kwargs = {"n_iterations": 4, "angular_step": 20.0, "max_shift": 2.0}
+    on_gpu = classify_2d(particles.to("cuda"), 2, **kwargs)
+    from_host = classify_2d(particles, 2, device="cuda", **kwargs)
+    assert from_host.model.references.device.type == "cuda"
+    assert (from_host.particles.classes == on_gpu.particles.classes).all()
+    torch.testing.assert_close(
+        from_host.model.references, on_gpu.model.references, rtol=1e-3, atol=1e-3
+    )

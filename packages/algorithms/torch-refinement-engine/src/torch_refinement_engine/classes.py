@@ -78,3 +78,40 @@ def reseed_small_classes(
     model.prior_power = prior
     model.class_weights = weights / weights.sum()
     return reseeded
+
+
+def centre_classes(references: torch.Tensor, max_shift: float) -> torch.Tensor:
+    """Shift each reference so its centre of mass is at the box centre.
+
+    RELION's ``--center_classes``: the centre of mass of the positive part
+    of each 2D reference (this assumes the particles are white on a dark
+    background) is moved to pixel ``b // 2`` by a Fourier shift, by at most
+    ``max_shift`` pixels.
+
+    Parameters
+    ----------
+    references : torch.Tensor
+        ``(..., b, b)`` real references.
+    max_shift : float
+        Largest shift (pixels) applied to any reference.
+
+    Returns
+    -------
+    torch.Tensor
+        The centred references.
+    """
+    b = references.shape[-1]
+    axis = torch.arange(b, dtype=references.dtype, device=references.device) - b // 2
+    density = references.clamp(min=0)
+    total = density.sum((-2, -1)).clamp(min=1e-30)
+    com_y = (density * axis[:, None]).sum((-2, -1)) / total
+    com_x = (density * axis[None, :]).sum((-2, -1)) / total
+    com = torch.stack([com_x, com_y], -1)  # (..., 2) xy
+    norm = com.norm(dim=-1, keepdim=True)
+    com = com * (max_shift / norm.clamp(min=max_shift)).clamp(max=1.0)
+    f = rfft_centered(references, 2)
+    ky = torch.fft.fftfreq(b, device=references.device)[:, None]
+    kx = torch.fft.rfftfreq(b, device=references.device)[None, :]
+    # shift content by -com: multiply by exp(+2 pi i k . com)
+    phase = 2 * torch.pi * (kx * com[..., 0, None, None] + ky * com[..., 1, None, None])
+    return irfft_centered(f * torch.polar(torch.ones_like(phase), phase), (b, b))

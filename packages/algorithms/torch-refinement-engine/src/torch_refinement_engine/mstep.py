@@ -41,6 +41,7 @@ def reconstruct(
     stats: SufficientStats,
     projector: Projector,
     prior_power: torch.Tensor | None,
+    min_shell: int = 0,
 ) -> torch.Tensor:
     """``(H, K, *(b,) * ndim)`` real references from the statistics.
 
@@ -53,6 +54,10 @@ def reconstruct(
     prior_power : torch.Tensor | None
         ``(H, K, n_shells)`` prior power ``tau^2``. ``None`` reconstructs
         without a prior (``data / weight`` where the weight is non-zero).
+    min_shell : int
+        Shells below this get no prior term (RELION's ``minres_map``, 5):
+        the lowest frequencies are well measured and their power is
+        dominated by the solvent mask.
 
     Returns
     -------
@@ -60,15 +65,18 @@ def reconstruct(
         The references in real space.
     """
     data, weight = stats.data, stats.weight
+    floor = 1e-6 * weight.flatten(2).amax(-1).clamp(min=1e-30)
+    floor = floor.reshape(*floor.shape, *([1] * (weight.ndim - 2)))
+    plain = torch.where(weight > floor, data / weight.clamp(min=1e-30), 0)
     if prior_power is None:
-        floor = 1e-6 * weight.flatten(2).amax(-1).clamp(min=1e-30)
-        floor = floor.reshape(*floor.shape, *([1] * (weight.ndim - 2)))
-        ratio = torch.where(weight > floor, data / weight.clamp(min=1e-30), 0)
+        ratio = plain
     else:
         shells = projector.grid_shells(device=weight.device)
         tau2 = expand_shells(prior_power.to(weight.dtype), shells)
         inv = 1.0 / (projector.oversampling * tau2.clamp(min=1e-30))
         ratio = data / (weight + inv)
+        if min_shell > 0:
+            ratio = torch.where(shells < min_shell, plain, ratio)
     h, k = data.shape[:2]
     real = projector.to_real(ratio.reshape(h * k, *projector.grid_shape))
     return real.reshape(h, k, *real.shape[1:])

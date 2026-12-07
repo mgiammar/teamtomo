@@ -15,6 +15,11 @@ same columns; the last does not depend on the pose.
 
 ``S_s`` multiplies by ``exp(-2 pi i k . s)``, shifting content by ``+s``, so
 unshifting the data, ``S_-s Y``, is a multiplication by ``exp(+2 pi i k . s)``.
+
+As in RELION, the DC term does not enter the scores (it depends on no pose,
+only on the class, and on the arbitrary offset of the images), and the
+images may be masked for scoring while the unmasked images are
+reconstructed.
 """
 
 from __future__ import annotations
@@ -47,7 +52,9 @@ class Batch:
     index : torch.Tensor
         ``(n,)`` indices of the particles in their stack.
     images : torch.Tensor
-        ``(n, F)`` complex transforms at the kept pixels.
+        ``(n, F)`` complex transforms at the kept pixels, of the masked
+        images if a particle mask is in use: what is scored and what the
+        noise is estimated from.
     ctfs : torch.Tensor
         ``(n, F)`` CTFs at the kept pixels.
     inv_noise : torch.Tensor
@@ -68,6 +75,9 @@ class Batch:
         ``(n,)`` optics group of each particle.
     box : int
         Image side.
+    images_unmasked : torch.Tensor | None
+        ``(n, F)`` transforms of the unmasked images, which are
+        reconstructed; ``None`` when no mask is in use (then ``images``).
     """
 
     index: torch.Tensor
@@ -82,6 +92,7 @@ class Batch:
     halves: torch.Tensor
     groups: torch.Tensor
     box: int
+    images_unmasked: torch.Tensor | None = None
 
     def __len__(self) -> int:
         """Number of particles."""
@@ -93,9 +104,42 @@ class Batch:
         return self.ctfs * self.images * self.inv_noise
 
     @property
+    def whitened_unmasked(self) -> torch.Tensor:
+        """``Y`` of the unmasked images, what is reconstructed."""
+        images = self.images if self.images_unmasked is None else self.images_unmasked
+        return self.ctfs * images * self.inv_noise
+
+    @property
+    def score_multiplicity(self) -> torch.Tensor:
+        """``(F,)`` Hermitian multiplicity with the DC term zeroed."""
+        return self.multiplicity * (self.shells > 0)
+
+    @property
     def weights(self) -> torch.Tensor:
         """``W = C^2 / sigma2``, ``(n, F)``."""
         return self.ctfs**2 * self.inv_noise
+
+    def restrict(self, fftfreq_max: float) -> Batch:
+        """The same particles with only the pixels within ``fftfreq_max``."""
+        b = self.box
+        keep = frequency_mask((b, b), fftfreq_max, device=self.pixels.device)
+        sel = torch.nonzero(keep.reshape(-1)[self.pixels]).squeeze(-1)
+        unmasked = self.images_unmasked
+        return Batch(
+            index=self.index,
+            images=self.images[:, sel],
+            ctfs=self.ctfs[:, sel],
+            inv_noise=self.inv_noise[:, sel],
+            frequencies=self.frequencies[sel],
+            multiplicity=self.multiplicity[sel],
+            shells=self.shells[sel],
+            pixels=self.pixels[sel],
+            offsets=self.offsets,
+            halves=self.halves,
+            groups=self.groups,
+            box=b,
+            images_unmasked=None if unmasked is None else unmasked[:, sel],
+        )
 
     def take(self, slices: torch.Tensor) -> torch.Tensor:
         """Reduce ``(..., b, b // 2 + 1)`` slices to the kept pixels."""
@@ -117,10 +161,19 @@ def prepare_batch(
     particle_state: ParticleState,
     noise_power: torch.Tensor,
     fftfreq_max: float,
+    mask: torch.Tensor | None = None,
+    device: torch.device | str | None = None,
 ) -> Batch:
-    """Transform, mask and whiten the particles at ``index``."""
+    """Transform the particles at ``index`` and keep the pixels in use.
+
+    ``mask``, a ``(b, b)`` real-space particle mask, is applied to the
+    images that are scored; the unmasked ones are kept for reconstruction.
+    The batch is computed on ``device`` (the stack's by default), so a stack
+    too large for the GPU can stay in host memory.
+    """
     b = particles.box
-    device = particles.device
+    device = particles.device if device is None else torch.device(device)
+    host = index.to(particles.device)
     index = index.to(device)
     keep = frequency_mask((b, b), fftfreq_max, device=device).reshape(-1)
     pixels = torch.nonzero(keep).squeeze(-1)
@@ -128,13 +181,18 @@ def prepare_batch(
     ky = torch.fft.fftfreq(b, device=device)
     kx = torch.fft.rfftfreq(b, device=device)
     k = torch.stack(torch.meshgrid(kx, ky, indexing="xy"), dim=-1).reshape(-1, 2)
-    groups = particles.optics_groups[index]
-    images = rfft_centered(particles.images[index], 2).flatten(-2)[:, pixels]
+    groups = particles.optics_groups[host].to(device)
+    raw = particles.images[host].to(device, non_blocking=True)
+    images = rfft_centered(raw if mask is None else raw * mask, 2)
+    images = images.flatten(-2)[:, pixels]
+    unmasked = None
+    if mask is not None:
+        unmasked = rfft_centered(raw, 2).flatten(-2)[:, pixels]
     inv_noise = 1.0 / expand_shells(noise_power, shells)[groups]
     return Batch(
         index=index,
         images=images,
-        ctfs=particles.ctfs[index].flatten(-2)[:, pixels],
+        ctfs=particles.ctfs[host].to(device).flatten(-2)[:, pixels],
         inv_noise=inv_noise,
         frequencies=k[pixels],
         multiplicity=rfft_multiplicity((b, b), device=device).reshape(-1)[pixels],
@@ -144,6 +202,7 @@ def prepare_batch(
         halves=particle_state.halves[index],
         groups=groups,
         box=b,
+        images_unmasked=unmasked,
     )
 
 
@@ -175,7 +234,7 @@ def gaussian_score(
         and rotation.
     """
     n_classes, n_rot, _ = slices.shape
-    m = batch.multiplicity
+    m = batch.score_multiplicity
     p = slices.reshape(n_classes * n_rot, -1)
     y = batch.unshift(batch.whitened * m, shifts)  # (n, T, F)
     cross = _real_pair(y) @ _real_pair(p).T  # (n, T, K R)
@@ -186,9 +245,8 @@ def gaussian_score(
 
 def data_log_likelihood_constant(batch: Batch) -> torch.Tensor:
     """``-1/2 <|X|^2 / sigma2, 1>`` per particle, the pose-free term."""
-    return -0.5 * (batch.multiplicity * batch.images.abs() ** 2 * batch.inv_noise).sum(
-        -1
-    )
+    m = batch.score_multiplicity
+    return -0.5 * (m * batch.images.abs() ** 2 * batch.inv_noise).sum(-1)
 
 
 @dataclass
@@ -216,6 +274,81 @@ class Posterior:
     max_posterior: torch.Tensor
     best: torch.Tensor
     n_significant: torch.Tensor
+
+
+def posterior_columns(
+    log_likelihood: torch.Tensor,
+    batch: Batch,
+    shifts: torch.Tensor,
+    log_column_prior: torch.Tensor,
+    offset_sigma: float,
+    beta: float = 1.0,
+    keep_mass: float | None = None,
+    allowed: torch.Tensor | None = None,
+) -> Posterior:
+    """Normalise scores over each particle's (shift, column) poses.
+
+    A column is one (class, rotation) pair; :func:`posterior` is the case
+    of every pair, and an adaptive search scores only some.
+
+    Parameters
+    ----------
+    log_likelihood : torch.Tensor
+        ``(n, T, P)`` scores of every particle at every shift and column.
+    batch : Batch
+        The batch the scores belong to (for the offsets the prior acts on).
+    shifts : torch.Tensor
+        ``(T, 2)`` the scored offsets from each particle's current shift.
+    log_column_prior : torch.Tensor
+        ``(P,)`` log prior of each column (its class's log weight).
+    offset_sigma : float
+        Standard deviation (pixels, per axis) of the zero-mean Gaussian prior
+        on each particle's absolute shift (current offset plus grid offset).
+    beta : float
+        Inverse temperature: 1 is the posterior, larger values sharpen it
+        towards a hard assignment, smaller ones flatten it.
+    keep_mass : float | None
+        If given, keep per particle only the most probable poses that hold
+        this much of the posterior mass, zero the rest and renormalise.
+    allowed : torch.Tensor | None
+        ``(n, T, P)`` boolean; poses outside it get no mass.
+
+    Returns
+    -------
+    Posterior
+        Weights ``(n, T, P)``; ``best`` holds ``(shift, column)`` indices.
+    """
+    n, n_shifts, n_cols = log_likelihood.shape
+    total = batch.offsets[:, None, :] + shifts[None]  # (n, T, 2)
+    log_offset = -(total**2).sum(-1) / (2 * offset_sigma**2)
+    logits = (
+        beta * log_likelihood + log_offset[:, :, None] + log_column_prior[None, None]
+    )
+    if allowed is not None:
+        logits = torch.where(allowed, logits, -torch.inf)
+    flat = logits.reshape(n, -1)
+    log_z = torch.logsumexp(flat, dim=-1)
+    weights = torch.exp(flat - log_z[:, None])
+    n_kept = torch.full((n,), flat.shape[1], device=flat.device)
+    if allowed is not None:
+        n_kept = allowed.reshape(n, -1).sum(-1)
+    if keep_mass is not None:
+        sorted_w, order = torch.sort(weights, dim=-1, descending=True)
+        before = torch.cumsum(sorted_w, dim=-1) - sorted_w
+        keep_sorted = before < keep_mass  # always keeps the best pose
+        keep = torch.zeros_like(keep_sorted).scatter(-1, order, keep_sorted)
+        weights = torch.where(keep, weights, 0)
+        weights = weights / weights.sum(-1, keepdim=True)
+        n_kept = keep.sum(-1)
+    max_posterior, best_flat = weights.max(dim=-1)
+    best = torch.stack([best_flat // n_cols, best_flat % n_cols], dim=-1)
+    return Posterior(
+        weights=weights.reshape(n, n_shifts, n_cols),
+        log_evidence=log_z,
+        max_posterior=max_posterior,
+        best=best,
+        n_significant=n_kept,
+    )
 
 
 def posterior(
@@ -252,42 +385,20 @@ def posterior(
     Returns
     -------
     Posterior
-        The posterior weights and summaries.
+        Weights ``(n, T, K, R)``; ``best`` holds ``(shift, class, rotation)``.
     """
     n, n_shifts, n_classes, n_rot = log_likelihood.shape
-    total = batch.offsets[:, None, :] + shifts[None]  # (n, T, 2)
-    log_offset = -(total**2).sum(-1) / (2 * offset_sigma**2)
     log_class = torch.log(class_weights.clamp(min=1e-30))
-    logits = (
-        beta * log_likelihood
-        + log_offset[:, :, None, None]
-        + log_class[None, None, :, None]
+    post = posterior_columns(
+        log_likelihood.reshape(n, n_shifts, n_classes * n_rot),
+        batch,
+        shifts,
+        log_class.repeat_interleave(n_rot),
+        offset_sigma,
+        beta=beta,
+        keep_mass=keep_mass,
     )
-    flat = logits.reshape(n, -1)
-    log_z = torch.logsumexp(flat, dim=-1)
-    weights = torch.exp(flat - log_z[:, None])
-    n_kept = torch.full((n,), flat.shape[1], device=flat.device)
-    if keep_mass is not None:
-        sorted_w, order = torch.sort(weights, dim=-1, descending=True)
-        before = torch.cumsum(sorted_w, dim=-1) - sorted_w
-        keep_sorted = before < keep_mass  # always keeps the best pose
-        keep = torch.zeros_like(keep_sorted).scatter(-1, order, keep_sorted)
-        weights = torch.where(keep, weights, 0)
-        weights = weights / weights.sum(-1, keepdim=True)
-        n_kept = keep.sum(-1)
-    max_posterior, best_flat = weights.max(dim=-1)
-    best = torch.stack(
-        [
-            best_flat // (n_classes * n_rot),
-            (best_flat // n_rot) % n_classes,
-            best_flat % n_rot,
-        ],
-        dim=-1,
-    )
-    return Posterior(
-        weights=weights.reshape(n, n_shifts, n_classes, n_rot),
-        log_evidence=log_z,
-        max_posterior=max_posterior,
-        best=best,
-        n_significant=n_kept,
-    )
+    t, p = post.best.unbind(-1)
+    post.weights = post.weights.reshape(n, n_shifts, n_classes, n_rot)
+    post.best = torch.stack([t, p // n_rot, p % n_rot], dim=-1)
+    return post
