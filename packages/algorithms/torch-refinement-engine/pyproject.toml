@@ -44,12 +44,11 @@ classifiers = [
 ]
 # Add your package dependencies here
 dependencies = [
+    "mrcfile",
+    "numpy",
     "torch",
-    "einops",
     "torch-affine-utils",
     "torch-ctf",
-    "torch-fourier-shell-correlation",
-    "torch-fourier-shift",
     "torch-fourier-slice>=0.7.0",
     "torch-grid-utils",
     "torch-image-interpolation",

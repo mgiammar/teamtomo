@@ -5391,12 +5391,11 @@ test = [
 name = "torch-refinement-engine"
 source = { editable = "packages/algorithms/torch-refinement-engine" }
 dependencies = [
-    { name = "einops" },
+    { name = "mrcfile" },
+    { name = "numpy" },
     { name = "torch" },
     { name = "torch-affine-utils" },
     { name = "torch-ctf" },
-    { name = "torch-fourier-shell-correlation" },
-    { name = "torch-fourier-shift" },
     { name = "torch-fourier-slice" },
     { name = "torch-grid-utils" },
     { name = "torch-image-interpolation" },
@@ -5421,12 +5420,11 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "einops" },
+    { name = "mrcfile" },
+    { name = "numpy" },
     { name = "torch" },
     { name = "torch-affine-utils", editable = "packages/primitives/torch-affine-utils" },
     { name = "torch-ctf", editable = "packages/primitives/torch-ctf" },
-    { name = "torch-fourier-shell-correlation", editable = "packages/primitives/torch-fourier-shell-correlation" },
-    { name = "torch-fourier-shift", editable = "packages/primitives/torch-fourier-shift" },
     { name = "torch-fourier-slice", editable = "packages/primitives/torch-fourier-slice" },
     { name = "torch-grid-utils", editable = "packages/primitives/torch-grid-utils" },
     { name = "torch-image-interpolation", editable = "packages/primitives/torch-image-interpolation" },
