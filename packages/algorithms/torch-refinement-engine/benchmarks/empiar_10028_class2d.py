@@ -40,20 +40,29 @@ from torch_refinement_engine.relion import (
 )
 
 
+def _stack_ok(path: Path, last_slot: int) -> bool:
+    """The file is exactly as long as its header says and holds ``last_slot``."""
+    import mrcfile
+
+    try:
+        with mrcfile.open(path, header_only=True, permissive=True) as mrc:
+            h = mrc.header
+            nx, ny, nz = int(h.nx), int(h.ny), int(h.nz)
+            expected = 1024 + int(h.nsymbt) + nx * ny * nz * 4
+    except (OSError, ValueError):
+        return False
+    return path.stat().st_size == expected and nz >= last_slot
+
+
 def available_rows(star: Path) -> np.ndarray:
-    """Rows of ``star`` whose stack files are complete (360 px float32)."""
+    """Rows of ``star`` whose stack files are intact (checked against headers)."""
     table, _ = _particle_table(read_star_loops(star))
-    files = [name.split("@")[1] for name in table["rlnImageName"]]
-    counts: dict[str, int] = {}
-    for f in files:
-        counts[f] = counts.get(f, 0) + 1
-    complete = {
-        f
-        for f, c in counts.items()
-        if (star.parent / f).exists()
-        and (star.parent / f).stat().st_size == 1024 + c * 360 * 360 * 4
-    }
-    return np.array([i for i, f in enumerate(files) if f in complete])
+    names = [name.split("@") for name in table["rlnImageName"]]
+    last: dict[str, int] = {}
+    for slot, f in names:
+        last[f] = max(last.get(f, 0), int(slot))
+    intact = {f for f, s in last.items() if _stack_ok(star.parent / f, s)}
+    return np.array([i for i, (_, f) in enumerate(names) if f in intact])
 
 
 def save_grid(references: torch.Tensor, weights: torch.Tensor, path: Path) -> None:
