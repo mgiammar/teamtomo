@@ -650,3 +650,30 @@ def test_calculate_ctf_2d_per_image_zernikes():
             **single_kwargs,
         )
         assert torch.allclose(batched[i], single[0], atol=1e-6)
+
+
+def test_negative_astigmatism_is_finite_and_rotated():
+    """defocus_u < defocus_v (negative astigmatism) is the 90-degree rotation."""
+    kwargs = {
+        "defocus": torch.tensor([2.3]),
+        "voltage": 300.0,
+        "spherical_aberration": 2.0,
+        "amplitude_contrast": 0.1,
+        "phase_shift": 0.0,
+        "pixel_size": 1.34,
+        "image_shape": (64, 64),
+        "rfft": True,
+        "fftshift": False,
+    }
+    positive = calculate_ctf_2d(
+        astigmatism=torch.tensor([0.05]),
+        astigmatism_angle=torch.tensor([30.0]),
+        **kwargs,
+    )
+    negative = calculate_ctf_2d(
+        astigmatism=torch.tensor([-0.05]),
+        astigmatism_angle=torch.tensor([120.0]),
+        **kwargs,
+    )
+    assert torch.isfinite(negative).all()
+    torch.testing.assert_close(negative, positive, atol=1e-4, rtol=0)

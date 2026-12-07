@@ -116,23 +116,23 @@ def apply_astigmatism_to_defocus(
     unit_astigmatism_vector_yx = einops.rearrange(
         [sin_theta, cos_theta], "yx ... -> ... yx"
     )
-    astigmatism = einops.rearrange(astigmatism, "... -> ... 1")
+    astigmatism = einops.rearrange(astigmatism, "... -> ... 1 1")
 
-    astigmatism_vector = torch.sqrt(astigmatism) * unit_astigmatism_vector_yx
     fft_freq_grid_norm = torch.sqrt(
         einops.rearrange(fft_freq_grid_squared, "... -> ... 1")
         + torch.finfo(torch.float32).eps
     )
     direction_unitvector = fft_freq_grid / fft_freq_grid_norm
 
-    astigmatism_adjustment = einops.einsum(
+    # cos^2 of the angle between each frequency and the astigmatism axis;
+    # defocus + a cos(2 alpha) = defocus - a + 2 a cos^2(alpha) for either
+    # sign of the astigmatism a (defocus_u < defocus_v gives a < 0)
+    cos_alpha = einops.einsum(
         direction_unitvector,
-        astigmatism_vector,
+        unit_astigmatism_vector_yx,
         "... h w f, ... f -> ... h w",
     )
-    astigmatism_adjustment = (astigmatism_adjustment**2) * 2
-    defocus = defocus - einops.rearrange(astigmatism, "... -> ... 1")
-    return defocus + astigmatism_adjustment
+    return defocus - astigmatism + 2 * astigmatism * cos_alpha**2
 
 
 def beam_tilt_to_zernike_coeffs(
